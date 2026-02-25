@@ -12,6 +12,7 @@ const pendingResults = {}; // Store pending results awaiting approval
 
 // Helper to extract user ID from mention string
 function extractUserId(mention) {
+  if (!mention) return null;
   const match = mention.match(/<@([A-Z0-9]+)>/);
   return match ? match[1] : null;
 }
@@ -627,6 +628,34 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         break;
       }
 
+      case "delete": {
+        if (!tournaments[channelId]) {
+          await respond("❌ No tournament exists in this channel.");
+          return;
+        }
+
+        const tournament = tournaments[channelId];
+
+        // Check if user is the tournament creator
+        if (tournament.createdBy !== command.user_id) {
+          await respond("❌ Only the tournament creator can delete it.");
+          return;
+        }
+
+        const tournamentName = tournament.name;
+        delete tournaments[channelId];
+
+        await client.chat.postMessage({
+          channel: channelId,
+          text: `🗑️ *${tournamentName}* tournament has been deleted by <@${command.user_id}>.`,
+        });
+
+        await respond({
+          text: `✅ Tournament deleted successfully.`,
+        });
+        break;
+      }
+
       case "help":
       default: {
         await respond({
@@ -635,6 +664,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 *Tournament Management:*
 \`/tt create player1, player2, player3\` - Create Swiss tournament
 \`/tt create "Name" player1, player2\` - Create with custom name
+\`/tt delete\` - Delete tournament (creator only)
 
 *During Tournament:*
 \`/tt fixtures\` - View upcoming matches
@@ -652,7 +682,8 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 *Notes:*
 • Players can be plain names (for people not in Slack) or @mentions for Slack users
 • Only Slack users (@mentions) need to approve results with :white_check_mark:
-• Players without Slack accounts are auto-approved`,
+• Players without Slack accounts are auto-approved
+• Only the tournament creator can delete the tournament`,
         });
         break;
       }
