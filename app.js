@@ -867,6 +867,62 @@ app.event("reaction_added", async ({ event, client }) => {
   }
 });
 
+// Send fixture reminders at regular intervals
+async function sendFixtureReminders() {
+  for (const [channelId, tournament] of Object.entries(tournaments)) {
+    // Skip inactive tournaments
+    if (tournament.status !== "active") continue;
+
+    // Get pending matches in current round
+    const currentRoundFixtures =
+      tournament.fixtures[tournament.currentRound - 1];
+    if (!currentRoundFixtures) continue;
+
+    const pendingMatches = currentRoundFixtures.filter(
+      (m) => m.status === "pending",
+    );
+
+    // Only send reminder if there are pending matches
+    if (pendingMatches.length === 0) continue;
+
+    // Build fixtures text
+    const fixturesText = pendingMatches
+      .map((m) => {
+        const matchCode = `R${m.round}M${m.matchNumber}`;
+        return `• ${matchCode}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2)}`;
+      })
+      .join("\n");
+
+    // Extract player IDs for mention tags
+    const playerMentionIds = new Set();
+    pendingMatches.forEach((m) => {
+      const p1Id = extractUserId(m.player1);
+      const p2Id = extractUserId(m.player2);
+      if (p1Id) playerMentionIds.add(p1Id);
+      if (p2Id) playerMentionIds.add(p2Id);
+    });
+    const mentionTags = Array.from(playerMentionIds)
+      .map((id) => `<@${id}>`)
+      .join(" ");
+
+    const reminderMessage = `${mentionTags}\n⏰ *Fixture Reminder* - Round ${tournament.currentRound}\n\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
+
+    try {
+      await app.client.chat.postMessage({
+        channel: channelId,
+        text: reminderMessage,
+      });
+    } catch (error) {
+      console.error(`Failed to send reminder to ${channelId}:`, error);
+    }
+  }
+}
+
+// Start fixture reminder interval (every 1 week)
+const REMINDER_INTERVAL =
+  process.env.REMINDER_INTERVAL || 7 * 24 * 60 * 60 * 1000; // 7 days * 24 hours * 60 minutes * 60 seconds * 1000 ms
+setInterval(sendFixtureReminders, REMINDER_INTERVAL);
+
 const start = async () => {
   await app.start(process.env.PORT || 3000);
   console.log("⚡️ Table Tennis Bot is running!");
