@@ -402,6 +402,20 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
             return;
           }
 
+          if (fixtureMatch.status === "bye") {
+            await respond(
+              `❌ This is a bye match - ${fixtureMatch.player1} advances automatically.`,
+            );
+            return;
+          }
+
+          if (fixtureMatch.status === "awaiting") {
+            await respond(
+              `❌ This match is awaiting players from a previous round. Players have not yet been determined.`,
+            );
+            return;
+          }
+
           player1 = fixtureMatch.player1;
           player2 = fixtureMatch.player2;
         } else {
@@ -458,7 +472,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
             return;
           }
 
-          // Try to find the fixture for this match
+          // Try to find the fixture for this match in upcoming fixtures
           const currentRoundFixtures =
             tournament.fixtures[tournament.currentRound - 1];
           if (currentRoundFixtures) {
@@ -467,6 +481,33 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
                 (m.player1 === player1 && m.player2 === player2) ||
                 (m.player1 === player2 && m.player2 === player1),
             );
+          }
+
+          // Validate that match exists and is pending
+          if (!fixtureMatch) {
+            await respond(
+              `❌ No upcoming match found between ${player1} and ${player2}. Check \`/tt fixtures\` for upcoming matches.`,
+            );
+            return;
+          }
+
+          if (fixtureMatch.status === "completed") {
+            await respond(`❌ This match has already been played.`);
+            return;
+          }
+
+          if (fixtureMatch.status === "bye") {
+            await respond(
+              `❌ This is a bye match - ${fixtureMatch.player1} advances automatically.`,
+            );
+            return;
+          }
+
+          if (fixtureMatch.status === "awaiting") {
+            await respond(
+              `❌ This match is awaiting players from a previous round. Players have not yet been determined.`,
+            );
+            return;
           }
         }
 

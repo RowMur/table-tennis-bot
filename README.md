@@ -98,6 +98,13 @@ Shows all matches in the current round and upcoming rounds.
 
 Use the match code (e.g., R1M1 = Round 1, Match 1) shown in fixtures.
 
+**Important:** Results can only be logged for matches that are pending in the current round. You cannot log results for:
+- Completed matches (already played)
+- Bye matches (single player advances automatically)
+- Awaiting matches (in future rounds where players haven't been determined yet)
+
+To see which matches are available to log results for, use `/tt fixtures`.
+
 **Approving Results:**
 
 Results require approval only from players with Slack accounts:
