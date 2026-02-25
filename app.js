@@ -36,59 +36,6 @@ function shuffleArray(array) {
   return arr;
 }
 
-// Generate knockout bracket
-function generateKnockoutFixtures(players) {
-  const shuffled = shuffleArray(players);
-  const rounds = [];
-  let currentRound = [];
-
-  // First round - pair up all players
-  for (let i = 0; i < shuffled.length; i += 2) {
-    if (i + 1 < shuffled.length) {
-      currentRound.push({
-        player1: shuffled[i],
-        player2: shuffled[i + 1],
-        round: 1,
-        matchNumber: Math.floor(i / 2) + 1,
-        status: "pending",
-      });
-    } else {
-      // Bye - player advances automatically
-      currentRound.push({
-        player1: shuffled[i],
-        player2: null,
-        round: 1,
-        matchNumber: Math.floor(i / 2) + 1,
-        status: "bye",
-        winner: shuffled[i],
-      });
-    }
-  }
-
-  rounds.push(currentRound);
-
-  // Generate subsequent rounds (empty for now)
-  let numMatches = currentRound.length;
-  let roundNum = 2;
-  while (numMatches > 1) {
-    numMatches = Math.ceil(numMatches / 2);
-    const nextRound = [];
-    for (let i = 0; i < numMatches; i++) {
-      nextRound.push({
-        player1: null,
-        player2: null,
-        round: roundNum,
-        matchNumber: i + 1,
-        status: "awaiting",
-      });
-    }
-    rounds.push(nextRound);
-    roundNum++;
-  }
-
-  return rounds;
-}
-
 // Generate Swiss pairings
 function generateSwissPairings(tournament, roundNumber) {
   const stats = getPlayerStats(tournament);
@@ -260,44 +207,25 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
   try {
     switch (subcommand) {
       case "create": {
-        // Parse: /tt create swiss|knockout player1, player2, player3
-        // Or: /tt create "Tournament Name" swiss|knockout player1, player2, player3
+        // Parse: /tt create player1, player2, player3
+        // Or: /tt create "Tournament Name" player1, player2, player3
 
         const fullText = args.slice(1).join(" ");
         if (!fullText) {
           await respond(
-            "❌ Please provide format and players. Usage: `/tt create swiss player1, player2, player3`",
+            "❌ Please provide players. Usage: `/tt create player1, player2, player3`",
           );
           return;
         }
 
         let tournamentName = "Table Tennis Tournament";
-        let format = null;
         let playersText = fullText;
 
         // Check if starts with a quoted tournament name
-        const quotedMatch = fullText.match(/^["']([^"']+)["']\s+(\w+)\s+(.+)$/);
+        const quotedMatch = fullText.match(/^["']([^"']+)["']\s+(.+)$/);
         if (quotedMatch) {
           tournamentName = quotedMatch[1];
-          format = quotedMatch[2].toLowerCase();
-          playersText = quotedMatch[3];
-        } else {
-          // No quotes - first word should be format
-          const parts = fullText.split(/\s+/);
-          if (parts[0]) {
-            const possibleFormat = parts[0].toLowerCase();
-            if (possibleFormat === "swiss" || possibleFormat === "knockout") {
-              format = possibleFormat;
-              playersText = parts.slice(1).join(" ");
-            }
-          }
-        }
-
-        if (!format || (format !== "swiss" && format !== "knockout")) {
-          await respond(
-            "❌ Please specify tournament format (swiss or knockout). Usage: `/tt create swiss player1, player2, player3`",
-          );
-          return;
+          playersText = quotedMatch[2];
         }
 
         // Parse players - can be @mentions or plain text names
@@ -313,34 +241,26 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           return;
         }
 
-        // Calculate number of rounds
-        const numRounds =
-          format === "swiss"
-            ? Math.max(3, Math.ceil(Math.log2(players.length)))
-            : Math.ceil(Math.log2(players.length));
+        // Calculate number of rounds for Swiss format
+        const numRounds = Math.max(3, Math.ceil(Math.log2(players.length)));
 
         tournaments[channelId] = {
           name: tournamentName,
-          format: format,
+          format: "swiss",
           players: players,
           matches: [],
           currentRound: 1,
           totalRounds: numRounds,
-          fixtures:
-            format === "knockout" ? generateKnockoutFixtures(players) : [],
+          fixtures: [],
           status: "active",
           createdBy: command.user_id,
           createdAt: new Date(),
         };
 
-        // Generate first round for Swiss
-        if (format === "swiss") {
-          tournaments[channelId].fixtures = [
-            generateSwissPairings(tournaments[channelId], 1),
-          ];
-        }
-
-        const formatName = format === "swiss" ? "Swiss" : "Knockout";
+        // Generate first round
+        tournaments[channelId].fixtures = [
+          generateSwissPairings(tournaments[channelId], 1),
+        ];
 
         // Build first round fixtures text
         const firstRoundFixtures = tournaments[channelId].fixtures[0];
@@ -368,7 +288,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
             : "";
 
         // Post tournament creation announcement
-        const creationMessage = `${mentionsText}🏓 *${tournamentName}* Tournament Created!\n\n*Format:* ${formatName}\n*Players (${players.length}):*\n${players.map((p) => `• ${formatPlayerMention(p)}`).join("\n")}\n\n*Tournament Info:*\n• Total Rounds: ${numRounds}\n• Status: Starting Round 1\n\n*Round 1 Matches:*\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
+        const creationMessage = `${mentionsText}🏓 *${tournamentName}* Tournament Created!\n\n*Format:* Swiss\n*Players (${players.length}):*\n${players.map((p) => `• ${formatPlayerMention(p)}`).join("\n")}\n\n*Tournament Info:*\n• Total Rounds: ${numRounds}\n• Status: Starting Round 1\n\n*Round 1 Matches:*\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
 
         await client.chat.postMessage({
           channel: channelId,
@@ -384,7 +304,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       case "result": {
         if (!tournaments[channelId]) {
           await respond(
-            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+            "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
@@ -617,7 +537,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       case "matches": {
         if (!tournaments[channelId]) {
           await respond(
-            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+            "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
@@ -625,7 +545,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         const tournament = tournaments[channelId];
 
         let output = `*🏓 ${tournament.name} - Fixtures*\n`;
-        output += `*Format:* ${tournament.format === "swiss" ? "Swiss" : "Knockout"}\n`;
+        output += `*Format:* Swiss\n`;
         output += `*Current Round:* ${tournament.currentRound} of ${tournament.totalRounds}\n\n`;
 
         // Show current round matches
@@ -675,7 +595,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       case "status": {
         if (!tournaments[channelId]) {
           await respond(
-            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+            "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
@@ -683,7 +603,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         const tournament = tournaments[channelId];
 
         let output = `*🏓 ${tournament.name}*\n`;
-        output += `*Format:* ${tournament.format === "swiss" ? "Swiss" : "Knockout"}\n`;
+        output += `*Format:* Swiss\n`;
         output += `*Round:* ${tournament.currentRound} of ${tournament.totalRounds}\n`;
         output += `*Players:* ${tournament.players.length}\n`;
         output += `*Matches Played:* ${tournament.matches.length}\n\n`;
@@ -713,9 +633,8 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           text: `*🏓 Table Tennis Bot Commands*
 
 *Tournament Management:*
-\`/tt create swiss player1, player2, player3\` - Create Swiss tournament
-\`/tt create knockout player1, player2, player3\` - Create Knockout tournament
-\`/tt create "Name" swiss player1, player2\` - Create with custom name
+\`/tt create player1, player2, player3\` - Create Swiss tournament
+\`/tt create "Name" player1, player2\` - Create with custom name
 
 *During Tournament:*
 \`/tt fixtures\` - View upcoming matches
@@ -725,8 +644,8 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 \`/tt status\` - View tournament status
 
 *Examples:*
-\`/tt create swiss Alice, Bob, Charlie, Dana\`
-\`/tt create "Spring Championship" knockout Alice, Bob, Charlie\`
+\`/tt create Alice, Bob, Charlie, Dana\`
+\`/tt create "Spring Championship" Alice, Bob, Charlie\`
 \`/tt result Alice Bob 11-9\`
 \`/tt result R1M2 11-7\`
 
@@ -777,28 +696,6 @@ async function finalizeResult(client, pendingResult) {
     fixtureMatch.score1 = score1;
     fixtureMatch.score2 = score2;
     fixtureMatch.winner = score1 > score2 ? player1 : player2;
-
-    // For knockout, advance winner
-    if (
-      tournament.format === "knockout" &&
-      fixtureMatch.round < tournament.totalRounds
-    ) {
-      const nextRound = tournament.fixtures[fixtureMatch.round];
-      const nextMatchIndex = Math.floor((fixtureMatch.matchNumber - 1) / 2);
-      const nextMatch = nextRound[nextMatchIndex];
-
-      if (nextMatch) {
-        if ((fixtureMatch.matchNumber - 1) % 2 === 0) {
-          nextMatch.player1 = fixtureMatch.winner;
-        } else {
-          nextMatch.player2 = fixtureMatch.winner;
-        }
-
-        if (nextMatch.player1 && nextMatch.player2) {
-          nextMatch.status = "pending";
-        }
-      }
-    }
   }
 
   // Check if current round is complete
@@ -814,12 +711,10 @@ async function finalizeResult(client, pendingResult) {
     if (tournament.currentRound < tournament.totalRounds) {
       tournament.currentRound++;
 
-      // Generate next round for Swiss
-      if (tournament.format === "swiss") {
-        tournament.fixtures.push(
-          generateSwissPairings(tournament, tournament.currentRound),
-        );
-      }
+      // Generate next round
+      tournament.fixtures.push(
+        generateSwissPairings(tournament, tournament.currentRound),
+      );
 
       statusMessage = `\n\n🎯 Round ${tournament.currentRound - 1} complete! Advancing to Round ${tournament.currentRound}`;
 
