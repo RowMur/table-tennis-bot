@@ -8,8 +8,9 @@ A Slack bot for running table tennis tournaments with Swiss and Knockout formats
 - 🥊 **Knockout Format** - Single elimination bracket tournament
 - 📊 **Live Standings** - Track wins, losses, and point differentials
 - 📅 **Fixture Management** - See all upcoming matches
-- ✅ **Result Approval** - Both players must confirm results with emoji reactions
+- ✅ **Result Approval** - Players with Slack accounts confirm results with emoji reactions
 - 👥 **Flexible Player Names** - Support for both Slack users (@mentions) and non-Slack players (plain text names)
+- 📢 **Channel Visibility** - Tournament creation, results, and round completion posted to channel for everyone to see
 
 ## Setup
 
@@ -73,6 +74,16 @@ Your Slack app needs:
 /tt create "Spring Championship" swiss Alice, Bob, Charlie
 ```
 
+When a tournament is created, an announcement is posted to the channel with:
+
+- Tournament name and format
+- All players in the tournament
+- Number of rounds
+- **Round 1 matches with match codes (e.g., R1M1, R1M2)**
+- Instructions for logging results
+
+This allows everyone to immediately see who plays in the first round.
+
 ### During Tournament
 
 **View Fixtures:**
@@ -99,6 +110,7 @@ Shows all matches in the current round and upcoming rounds.
 Use the match code (e.g., R1M1 = Round 1, Match 1) shown in fixtures.
 
 **Important:** Results can only be logged for matches that are pending in the current round. You cannot log results for:
+
 - Completed matches (already played)
 - Bye matches (single player advances automatically)
 - Awaiting matches (in future rounds where players haven't been determined yet)
@@ -114,6 +126,7 @@ Results require approval only from players with Slack accounts:
 3. Players without Slack accounts (plain text names) don't need to approve
 4. Once all Slack users have reacted, the result is confirmed and recorded
 5. The message updates to show "Result Confirmed"
+6. A confirmation message is posted to the channel showing the result and remaining matches
 
 Examples:
 
@@ -121,7 +134,25 @@ Examples:
 - `@Alice vs @Bob` → Both need to approve
 - `Alice (plain) vs Bob (plain)` → Auto-confirmed, no approval needed
 
-This ensures accuracy while supporting players outside your Slack workspace.
+**Round Completion:**
+
+When all matches in a round are completed:
+
+1. A channel message is posted showing:
+   - Current tournament standings
+   - All matches in the next round
+   - Instructions for logging results
+2. Tournament automatically advances to next round
+3. For Swiss: Players are re-paired based on standings
+
+**Tournament Completion:**
+
+When the final round is complete:
+
+1. A channel message shows final standings and tournament champion
+2. Tournament status is marked as complete
+
+This ensures everyone stays informed of tournament progress.
 
 **View Standings:**
 

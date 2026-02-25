@@ -16,6 +16,16 @@ function extractUserId(mention) {
   return match ? match[1] : null;
 }
 
+// Helper to format player name with mention if available
+function formatPlayerMention(playerName) {
+  // If already in mention format, return as is
+  if (playerName.includes("<@")) {
+    return playerName;
+  }
+  // Otherwise return plain text
+  return playerName;
+}
+
 // Helper function to shuffle array (for random seeding)
 function shuffleArray(array) {
   const arr = [...array];
@@ -331,8 +341,42 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         }
 
         const formatName = format === "swiss" ? "Swiss" : "Knockout";
+
+        // Build first round fixtures text
+        const firstRoundFixtures = tournaments[channelId].fixtures[0];
+        const fixturesText = firstRoundFixtures
+          .map((m) => {
+            const matchCode = `R${m.round}M${m.matchNumber}`;
+            if (m.status === "bye") {
+              return `• ${matchCode}: ${formatPlayerMention(m.player1)} (bye - advances automatically)`;
+            }
+            return `• ${matchCode}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2)}`;
+          })
+          .join("\n");
+
+        // Get list of players in first round for tagging
+        const playersInFirstRound = new Set();
+        firstRoundFixtures.forEach((m) => {
+          const p1Id = extractUserId(m.player1);
+          const p2Id = extractUserId(m.player2);
+          if (p1Id) playersInFirstRound.add(`<@${p1Id}>`);
+          if (p2Id) playersInFirstRound.add(`<@${p2Id}>`);
+        });
+        const mentionsText =
+          playersInFirstRound.size > 0
+            ? `${Array.from(playersInFirstRound).join(" ")} `
+            : "";
+
+        // Post tournament creation announcement
+        const creationMessage = `${mentionsText}🏓 *${tournamentName}* Tournament Created!\n\n*Format:* ${formatName}\n*Players (${players.length}):*\n${players.map((p) => `• ${formatPlayerMention(p)}`).join("\n")}\n\n*Tournament Info:*\n• Total Rounds: ${numRounds}\n• Status: Starting Round 1\n\n*Round 1 Matches:*\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
+
+        await client.chat.postMessage({
+          channel: channelId,
+          text: creationMessage,
+        });
+
         await respond({
-          text: `🏓 *${tournamentName}* has been created!\n\n*Format:* ${formatName}\n*Players (${players.length}):*\n${players.map((p) => `• ${p}`).join("\n")}\n*Rounds:* ${numRounds}\n\nView matches with \`/tt fixtures\``,
+          text: `✅ Tournament created! View all matches with \`/tt fixtures\``,
         });
         break;
       }
@@ -533,9 +577,18 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
             "_Both players must react with :white_check_mark: to confirm._";
         }
 
+        // Tag players for notification
+        const player1MentionId = extractUserId(player1);
+        const player2MentionId = extractUserId(player2);
+        const playerMentionTags = [];
+        if (player1MentionId) playerMentionTags.push(`<@${player1MentionId}>`);
+        if (player2MentionId) playerMentionTags.push(`<@${player2MentionId}>`);
+        const mentionTagsText =
+          playerMentionTags.length > 0 ? `${playerMentionTags.join(" ")} ` : "";
+
         const resultMessage = await client.chat.postMessage({
           channel: channelId,
-          text: `⏳ *Result Pending Approval*\n\n${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}\n\n${approvalText}`,
+          text: `${mentionTagsText}⏳ *Result Pending Approval*\n\n${formatPlayerMention(player1)} ${score1} - ${score2} ${formatPlayerMention(player2)}\n🏆 Winner: ${formatPlayerMention(winner)}\n\n${approvalText}`,
         });
 
         // Store pending result
@@ -769,20 +822,86 @@ async function finalizeResult(client, pendingResult) {
       }
 
       statusMessage = `\n\n🎯 Round ${tournament.currentRound - 1} complete! Advancing to Round ${tournament.currentRound}`;
+
+      // Post round completion message to channel for visibility
+      const nextRoundFixtures =
+        tournament.fixtures[tournament.currentRound - 1];
+      const matchesText = nextRoundFixtures
+        .filter((m) => m.status !== "bye")
+        .map(
+          (m) =>
+            `• R${m.round}M${m.matchNumber}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2 || "TBD")}`,
+        )
+        .join("\n");
+
+      // Get list of players playing in next round for tagging
+      const playersInNextRound = new Set();
+      nextRoundFixtures.forEach((m) => {
+        const p1Id = extractUserId(m.player1);
+        const p2Id = extractUserId(m.player2);
+        if (p1Id) playersInNextRound.add(`<@${p1Id}>`);
+        if (p2Id) playersInNextRound.add(`<@${p2Id}>`);
+      });
+      const mentionsText =
+        playersInNextRound.size > 0
+          ? `${Array.from(playersInNextRound).join(" ")} `
+          : "";
+
+      await client.chat.postMessage({
+        channel: channelId,
+        text: `${mentionsText}🎯 *Round ${tournament.currentRound - 1} Complete!*\n\n📊 *Current Standings:*\n${formatStandings(tournament)}\n\n*Next Matches - Round ${tournament.currentRound}:*\n${matchesText}\n\nLog results with \`/tt result R${tournament.currentRound}M1 11-9\``,
+      });
     } else {
       tournament.status = "completed";
       statusMessage = `\n\n🎊 Tournament complete! Use \`/tt standings\` to see final results.`;
+
+      // Post tournament completion message
+      const champion = getPlayerStats(tournament)
+        ? Object.entries(getPlayerStats(tournament)).sort(
+            (a, b) => b[1].won - a[1].won,
+          )[0][0]
+        : "TBD";
+      const championId = extractUserId(champion);
+      const championMention =
+        championId && champion !== "TBD" ? `<@${championId}>` : "";
+
+      await client.chat.postMessage({
+        channel: channelId,
+        text: `${championMention ? championMention + " " : ""}🎊 *${tournament.name} Tournament Complete!*\n\n📊 *Final Standings:*\n${formatStandings(tournament)}\n\n🏆 Champion: ${formatPlayerMention(champion)}`,
+      });
     }
   }
 
   const winner = score1 > score2 ? player1 : player2;
 
-  // Update the original message
-  await client.chat.update({
+  // Delete the pending approval message
+  await client.chat.delete({
     channel: channelId,
     ts: messageTs,
-    text: `✅ *Result Confirmed*\n\n${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}${statusMessage}`,
   });
+
+  // Post result confirmation to channel for visibility (if not a bye and round hasn't already been posted)
+  if (!roundComplete) {
+    const currentRoundFixtures =
+      tournament.fixtures[tournament.currentRound - 1];
+    const remainingMatches = currentRoundFixtures.filter(
+      (m) => m.status === "pending",
+    ).length;
+
+    // Tag players if they have Slack accounts
+    const player1Id = extractUserId(player1);
+    const player2Id = extractUserId(player2);
+    const playerMentions = [];
+    if (player1Id) playerMentions.push(`<@${player1Id}>`);
+    if (player2Id) playerMentions.push(`<@${player2Id}>`);
+    const mentionsText =
+      playerMentions.length > 0 ? `${playerMentions.join(" ")} ` : "";
+
+    await client.chat.postMessage({
+      channel: channelId,
+      text: `${mentionsText}✅ *Result Confirmed*\n\n${formatPlayerMention(player1)} ${score1} - ${score2} ${formatPlayerMention(player2)}\n🏆 Winner: ${formatPlayerMention(winner)}\n\n⏳ ${remainingMatches} match${remainingMatches === 1 ? "" : "es"} remaining in Round ${tournament.currentRound}`,
+    });
+  }
 
   // Clean up pending result
   delete pendingResults[messageTs];
@@ -833,10 +952,22 @@ app.event("reaction_added", async ({ event, client }) => {
         ? "_Approval received._"
         : `_${approvalsReceived}/${approvalsNeeded} approvals received._`;
 
+    // Extract player IDs for mention tags
+    const playerMentionIds = new Set();
+    playersNeedingApproval.forEach((p) => {
+      const match = p.name.match(/<@([A-Z0-9]+)>/);
+      if (match) {
+        playerMentionIds.add(match[1]);
+      }
+    });
+    const mentionTags = Array.from(playerMentionIds)
+      .map((id) => `<@${id}>`)
+      .join(" ");
+
     await client.chat.update({
       channel: channelId,
       ts: item.ts,
-      text: `⏳ *Result Pending Approval*\n\n${pendingResult.player1} ${pendingResult.score1} - ${pendingResult.score2} ${pendingResult.player2}\n🏆 Winner: ${pendingResult.score1 > pendingResult.score2 ? pendingResult.player1 : pendingResult.player2}\n\n${approvalText}`,
+      text: `${mentionTags}\n⏳ *Result Pending Approval*\n\n${formatPlayerMention(pendingResult.player1)} ${pendingResult.score1} - ${pendingResult.score2} ${formatPlayerMention(pendingResult.player2)}\n🏆 Winner: ${formatPlayerMention(pendingResult.score1 > pendingResult.score2 ? pendingResult.player1 : pendingResult.player2)}\n\n${approvalText}`,
     });
   }
 });
