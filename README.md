@@ -1,0 +1,177 @@
+# Table Tennis Tournament Bot for Slack
+
+A Slack bot for running table tennis tournaments with Swiss and Knockout formats.
+
+## Features
+
+- 🏆 **Swiss Tournament Format** - All players compete in every round with smart pairing based on standings
+- 🥊 **Knockout Format** - Single elimination bracket tournament
+- 📊 **Live Standings** - Track wins, losses, and point differentials
+- 📅 **Fixture Management** - See all upcoming matches
+- 👥 **Flexible Player Names** - Support for both Slack users (@mentions) and non-Slack players (plain text names)
+
+## Setup
+
+1. Install dependencies:
+
+```bash
+pnpm install
+```
+
+2. Create a `.env` file with your Slack app credentials:
+
+```bash
+cp .env.example .env
+```
+
+3. Add your Slack tokens to `.env`:
+
+```
+SLACK_BOT_TOKEN=xoxb-your-bot-token-here
+SLACK_SIGNING_SECRET=your-signing-secret-here
+PORT=3000
+```
+
+4. Start the bot:
+
+```bash
+pnpm start
+```
+
+## Slack App Configuration
+
+Your Slack app needs:
+
+- **Slash Command**: `/tt` pointing to your bot URL (e.g., `https://your-domain.com/slack/events`)
+- **Bot Token Scopes**:
+  - `commands`
+  - `chat:write`
+
+## Commands
+
+### Creating Tournaments
+
+**Swiss Tournament:**
+
+```
+/tt create swiss Alice, Bob, Charlie, Dana
+```
+
+**Knockout Tournament:**
+
+```
+/tt create knockout Alice, Bob, Charlie, Dana
+```
+
+**With Custom Name:**
+
+```
+/tt create "Spring Championship" swiss Alice, Bob, Charlie
+```
+
+### During Tournament
+
+**View Fixtures:**
+
+```
+/tt fixtures
+```
+
+Shows all matches in the current round and upcoming rounds.
+
+**Log Results (by player names):**
+
+```
+/tt result Alice Bob 11-9
+/tt result @john @jane 11-7
+```
+
+**Log Results (by match code):**
+
+```
+/tt result R1M1 11-9
+```
+
+Use the match code (e.g., R1M1 = Round 1, Match 1) shown in fixtures.
+
+**View Standings:**
+
+```
+/tt standings
+```
+
+Shows current standings with wins, losses, points for/against, and point differential.
+
+**View Status:**
+
+```
+/tt status
+```
+
+Shows tournament info, current round, and recent matches.
+
+## Tournament Formats
+
+### Swiss System
+
+- All players compete in every round
+- Round 1: Random pairings
+- Subsequent rounds: Players paired by similar standings
+- Avoids rematches when possible
+- Number of rounds: `ceil(log2(players))` with minimum of 3
+
+### Knockout (Single Elimination)
+
+- Players paired randomly in first round
+- Winners advance to next round
+- Automatic bracket progression
+- Number of rounds: `ceil(log2(players))`
+
+## Example Workflow
+
+1. Create a tournament:
+
+   ```
+   /tt create swiss Alice, Bob, Charlie, Dana, Eve, Frank
+   ```
+
+2. View the fixtures:
+
+   ```
+   /tt fixtures
+   ```
+
+   Output shows:
+
+   ```
+   Round 1:
+   • R1M1: Alice vs Bob ⚪ Pending
+   • R1M2: Charlie vs Dana ⚪ Pending
+   • R1M3: Eve vs Frank ⚪ Pending
+   ```
+
+3. Log results:
+
+   ```
+   /tt result R1M1 11-9
+   /tt result R1M2 11-7
+   /tt result R1M3 11-5
+   ```
+
+4. When all Round 1 matches complete, Round 2 is automatically generated
+
+5. Check standings anytime:
+   ```
+   /tt standings
+   ```
+
+## Notes
+
+- Player names can be plain text (for people not in Slack) or @mentions
+- One tournament per Slack channel
+- Tournament data is stored in memory (restart clears all tournaments)
+- For production, implement database storage
+
+## License
+
+ISC
