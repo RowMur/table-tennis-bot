@@ -8,6 +8,13 @@ const app = new App({
 
 // In-memory storage for tournaments (use a database in production)
 const tournaments = {};
+const pendingResults = {}; // Store pending results awaiting approval
+
+// Helper to extract user ID from mention string
+function extractUserId(mention) {
+  const match = mention.match(/<@([A-Z0-9]+)>/);
+  return match ? match[1] : null;
+}
 
 // Helper function to shuffle array (for random seeding)
 function shuffleArray(array) {
@@ -24,7 +31,7 @@ function generateKnockoutFixtures(players) {
   const shuffled = shuffleArray(players);
   const rounds = [];
   let currentRound = [];
-  
+
   // First round - pair up all players
   for (let i = 0; i < shuffled.length; i += 2) {
     if (i + 1 < shuffled.length) {
@@ -33,7 +40,7 @@ function generateKnockoutFixtures(players) {
         player2: shuffled[i + 1],
         round: 1,
         matchNumber: Math.floor(i / 2) + 1,
-        status: "pending"
+        status: "pending",
       });
     } else {
       // Bye - player advances automatically
@@ -43,13 +50,13 @@ function generateKnockoutFixtures(players) {
         round: 1,
         matchNumber: Math.floor(i / 2) + 1,
         status: "bye",
-        winner: shuffled[i]
+        winner: shuffled[i],
       });
     }
   }
-  
+
   rounds.push(currentRound);
-  
+
   // Generate subsequent rounds (empty for now)
   let numMatches = currentRound.length;
   let roundNum = 2;
@@ -62,25 +69,25 @@ function generateKnockoutFixtures(players) {
         player2: null,
         round: roundNum,
         matchNumber: i + 1,
-        status: "awaiting"
+        status: "awaiting",
       });
     }
     rounds.push(nextRound);
     roundNum++;
   }
-  
+
   return rounds;
 }
 
 // Generate Swiss pairings
 function generateSwissPairings(tournament, roundNumber) {
   const stats = getPlayerStats(tournament);
-  
+
   if (roundNumber === 1) {
     // Random pairings for round 1
     const shuffled = shuffleArray(tournament.players);
     const pairings = [];
-    
+
     for (let i = 0; i < shuffled.length; i += 2) {
       if (i + 1 < shuffled.length) {
         pairings.push({
@@ -88,7 +95,7 @@ function generateSwissPairings(tournament, roundNumber) {
           player2: shuffled[i + 1],
           round: roundNumber,
           matchNumber: Math.floor(i / 2) + 1,
-          status: "pending"
+          status: "pending",
         });
       } else {
         // Odd player gets a bye
@@ -98,46 +105,51 @@ function generateSwissPairings(tournament, roundNumber) {
           round: roundNumber,
           matchNumber: Math.floor(i / 2) + 1,
           status: "bye",
-          winner: shuffled[i]
+          winner: shuffled[i],
         });
       }
     }
-    
+
     return pairings;
   }
-  
+
   // For subsequent rounds, pair players by similar records
-  const sortedPlayers = Object.entries(stats).sort((a, b) => {
-    if (b[1].won !== a[1].won) return b[1].won - a[1].won;
-    return b[1].pointsDiff - a[1].pointsDiff;
-  }).map(([player]) => player);
-  
+  const sortedPlayers = Object.entries(stats)
+    .sort((a, b) => {
+      if (b[1].won !== a[1].won) return b[1].won - a[1].won;
+      return b[1].pointsDiff - a[1].pointsDiff;
+    })
+    .map(([player]) => player);
+
   // Get list of who has played whom
   const hasPlayed = {};
-  tournament.players.forEach(p => hasPlayed[p] = new Set());
-  tournament.matches.forEach(m => {
+  tournament.players.forEach((p) => (hasPlayed[p] = new Set()));
+  tournament.matches.forEach((m) => {
     if (m.player2) {
       hasPlayed[m.player1].add(m.player2);
       hasPlayed[m.player2].add(m.player1);
     }
   });
-  
+
   const pairings = [];
   const paired = new Set();
-  
+
   for (let i = 0; i < sortedPlayers.length; i++) {
     if (paired.has(sortedPlayers[i])) continue;
-    
+
     let opponent = null;
     // Find nearest player they haven't played yet
     for (let j = i + 1; j < sortedPlayers.length; j++) {
-      if (!paired.has(sortedPlayers[j]) && !hasPlayed[sortedPlayers[i]].has(sortedPlayers[j])) {
+      if (
+        !paired.has(sortedPlayers[j]) &&
+        !hasPlayed[sortedPlayers[i]].has(sortedPlayers[j])
+      ) {
         opponent = sortedPlayers[j];
         paired.add(sortedPlayers[j]);
         break;
       }
     }
-    
+
     // If no unpaired opponent found, just pair with next available
     if (!opponent) {
       for (let j = i + 1; j < sortedPlayers.length; j++) {
@@ -148,38 +160,38 @@ function generateSwissPairings(tournament, roundNumber) {
         }
       }
     }
-    
+
     paired.add(sortedPlayers[i]);
-    
+
     pairings.push({
       player1: sortedPlayers[i],
       player2: opponent,
       round: roundNumber,
       matchNumber: pairings.length + 1,
       status: opponent ? "pending" : "bye",
-      winner: opponent ? null : sortedPlayers[i]
+      winner: opponent ? null : sortedPlayers[i],
     });
   }
-  
+
   return pairings;
 }
 
 // Helper function to get player stats
 function getPlayerStats(tournament) {
   const stats = {};
-  
-  tournament.players.forEach(player => {
+
+  tournament.players.forEach((player) => {
     stats[player] = {
       played: 0,
       won: 0,
       lost: 0,
       pointsFor: 0,
       pointsAgainst: 0,
-      pointsDiff: 0
+      pointsDiff: 0,
     };
   });
 
-  tournament.matches.forEach(match => {
+  tournament.matches.forEach((match) => {
     stats[match.player1].played++;
     stats[match.player2].played++;
     stats[match.player1].pointsFor += match.score1;
@@ -196,8 +208,9 @@ function getPlayerStats(tournament) {
     }
   });
 
-  Object.keys(stats).forEach(player => {
-    stats[player].pointsDiff = stats[player].pointsFor - stats[player].pointsAgainst;
+  Object.keys(stats).forEach((player) => {
+    stats[player].pointsDiff =
+      stats[player].pointsFor - stats[player].pointsAgainst;
   });
 
   return stats;
@@ -216,13 +229,13 @@ function formatStandings(tournament) {
   output += "```";
   output += "Rank | Player           | W | L | PF | PA | Diff\n";
   output += "-----+------------------+---+---+----+----+------\n";
-  
+
   sortedPlayers.forEach(([player, stat], index) => {
     const playerName = player.substring(0, 16).padEnd(16);
     output += `${(index + 1).toString().padStart(4)} | ${playerName} | ${stat.won.toString().padStart(1)} | ${stat.lost.toString().padStart(1)} | ${stat.pointsFor.toString().padStart(2)} | ${stat.pointsAgainst.toString().padStart(2)} | ${stat.pointsDiff.toString().padStart(4)}\n`;
   });
   output += "```";
-  
+
   return output;
 }
 
@@ -239,10 +252,12 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       case "create": {
         // Parse: /tt create swiss|knockout player1, player2, player3
         // Or: /tt create "Tournament Name" swiss|knockout player1, player2, player3
-        
+
         const fullText = args.slice(1).join(" ");
         if (!fullText) {
-          await respond("❌ Please provide format and players. Usage: `/tt create swiss player1, player2, player3`");
+          await respond(
+            "❌ Please provide format and players. Usage: `/tt create swiss player1, player2, player3`",
+          );
           return;
         }
 
@@ -261,30 +276,38 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           const parts = fullText.split(/\s+/);
           if (parts[0]) {
             const possibleFormat = parts[0].toLowerCase();
-            if (possibleFormat === 'swiss' || possibleFormat === 'knockout') {
+            if (possibleFormat === "swiss" || possibleFormat === "knockout") {
               format = possibleFormat;
               playersText = parts.slice(1).join(" ");
             }
           }
         }
 
-        if (!format || (format !== 'swiss' && format !== 'knockout')) {
-          await respond("❌ Please specify tournament format (swiss or knockout). Usage: `/tt create swiss player1, player2, player3`");
+        if (!format || (format !== "swiss" && format !== "knockout")) {
+          await respond(
+            "❌ Please specify tournament format (swiss or knockout). Usage: `/tt create swiss player1, player2, player3`",
+          );
           return;
         }
 
         // Parse players - can be @mentions or plain text names
-        const players = playersText.split(",").map(p => p.trim()).filter(p => p.length > 0);
-        
+        const players = playersText
+          .split(",")
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0);
+
         if (players.length < 2) {
-          await respond("❌ You need at least 2 players to create a tournament.");
+          await respond(
+            "❌ You need at least 2 players to create a tournament.",
+          );
           return;
         }
 
         // Calculate number of rounds
-        const numRounds = format === 'swiss' 
-          ? Math.max(3, Math.ceil(Math.log2(players.length)))
-          : Math.ceil(Math.log2(players.length));
+        const numRounds =
+          format === "swiss"
+            ? Math.max(3, Math.ceil(Math.log2(players.length)))
+            : Math.ceil(Math.log2(players.length));
 
         tournaments[channelId] = {
           name: tournamentName,
@@ -293,27 +316,32 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           matches: [],
           currentRound: 1,
           totalRounds: numRounds,
-          fixtures: format === 'knockout' ? generateKnockoutFixtures(players) : [],
+          fixtures:
+            format === "knockout" ? generateKnockoutFixtures(players) : [],
           status: "active",
           createdBy: command.user_id,
-          createdAt: new Date()
+          createdAt: new Date(),
         };
 
         // Generate first round for Swiss
-        if (format === 'swiss') {
-          tournaments[channelId].fixtures = [generateSwissPairings(tournaments[channelId], 1)];
+        if (format === "swiss") {
+          tournaments[channelId].fixtures = [
+            generateSwissPairings(tournaments[channelId], 1),
+          ];
         }
 
-        const formatName = format === 'swiss' ? 'Swiss' : 'Knockout';
+        const formatName = format === "swiss" ? "Swiss" : "Knockout";
         await respond({
-          text: `🏓 *${tournamentName}* has been created!\n\n*Format:* ${formatName}\n*Players (${players.length}):*\n${players.map(p => `• ${p}`).join("\n")}\n*Rounds:* ${numRounds}\n\nView matches with \`/tt fixtures\``
+          text: `🏓 *${tournamentName}* has been created!\n\n*Format:* ${formatName}\n*Players (${players.length}):*\n${players.map((p) => `• ${p}`).join("\n")}\n*Rounds:* ${numRounds}\n\nView matches with \`/tt fixtures\``,
         });
         break;
       }
 
       case "result": {
         if (!tournaments[channelId]) {
-          await respond("❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`");
+          await respond(
+            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+          );
           return;
         }
 
@@ -326,69 +354,79 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         // Parse: /tt result player1 player2 11-9
         // Or: /tt result R1M2 11-9 (using round and match number)
         if (args.length < 3) {
-          await respond("❌ Invalid format. Use: `/tt result player1 player2 11-9` or `/tt result R1M1 11-9`");
+          await respond(
+            "❌ Invalid format. Use: `/tt result player1 player2 11-9` or `/tt result R1M1 11-9`",
+          );
           return;
         }
 
         const scoreArg = args[args.length - 1];
         const scoreMatch = scoreArg.match(/(\d+)-(\d+)/);
-        
+
         if (!scoreMatch) {
-          await respond("❌ Invalid score format. Use: `/tt result player1 player2 11-9`");
+          await respond(
+            "❌ Invalid score format. Use: `/tt result player1 player2 11-9`",
+          );
           return;
         }
 
         const score1 = parseInt(scoreMatch[1]);
         const score2 = parseInt(scoreMatch[2]);
 
-        let player1, player2, fixtureMatch = null;
+        let player1,
+          player2,
+          fixtureMatch = null;
 
         // Check if using match notation (R1M1)
         const matchNotation = args[1].match(/^R(\d+)M(\d+)$/i);
         if (matchNotation) {
           const roundNum = parseInt(matchNotation[1]);
           const matchNum = parseInt(matchNotation[2]);
-          
+
           const round = tournament.fixtures[roundNum - 1];
           if (!round) {
             await respond(`❌ Round ${roundNum} does not exist.`);
             return;
           }
-          
-          fixtureMatch = round.find(m => m.matchNumber === matchNum);
+
+          fixtureMatch = round.find((m) => m.matchNumber === matchNum);
           if (!fixtureMatch) {
-            await respond(`❌ Match ${matchNum} in Round ${roundNum} does not exist.`);
+            await respond(
+              `❌ Match ${matchNum} in Round ${roundNum} does not exist.`,
+            );
             return;
           }
-          
+
           if (fixtureMatch.status === "completed") {
             await respond(`❌ This match has already been played.`);
             return;
           }
-          
+
           player1 = fixtureMatch.player1;
           player2 = fixtureMatch.player2;
         } else {
           // Parse player names
           const playerText = args.slice(1, -1).join(" ");
-          
+
           // Try to find two players
           const mentions = playerText.match(/<@[A-Z0-9]+>/g);
-          
+
           if (mentions && mentions.length >= 2) {
             player1 = mentions[0];
             player2 = mentions[1];
           } else {
             let splitPattern = / vs | v | - |, /i;
             let parts = playerText.split(splitPattern);
-            
+
             if (parts.length >= 2) {
               player1 = parts[0].trim();
               player2 = parts[1].trim();
             } else {
               const words = playerText.trim().split(/\s+/);
               if (words.length < 2) {
-                await respond("❌ Could not identify two players. Use: `/tt result player1 player2 11-9`");
+                await respond(
+                  "❌ Could not identify two players. Use: `/tt result player1 player2 11-9`",
+                );
                 return;
               }
               const midpoint = Math.floor(words.length / 2);
@@ -400,9 +438,13 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           // Fuzzy match players
           const findPlayer = (input) => {
             const inputLower = input.toLowerCase().trim();
-            return tournament.players.find(p => {
+            return tournament.players.find((p) => {
               const pLower = p.toLowerCase().trim();
-              return pLower === inputLower || pLower.includes(inputLower) || inputLower.includes(pLower);
+              return (
+                pLower === inputLower ||
+                pLower.includes(inputLower) ||
+                inputLower.includes(pLower)
+              );
             });
           };
 
@@ -410,113 +452,103 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           player2 = findPlayer(player2);
 
           if (!player1 || !player2) {
-            await respond(`❌ Could not find players in tournament.\nPlayers in tournament: ${tournament.players.join(", ")}`);
+            await respond(
+              `❌ Could not find players in tournament.\nPlayers in tournament: ${tournament.players.join(", ")}`,
+            );
             return;
           }
 
           // Try to find the fixture for this match
-          const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
+          const currentRoundFixtures =
+            tournament.fixtures[tournament.currentRound - 1];
           if (currentRoundFixtures) {
-            fixtureMatch = currentRoundFixtures.find(m => 
-              (m.player1 === player1 && m.player2 === player2) ||
-              (m.player1 === player2 && m.player2 === player1)
+            fixtureMatch = currentRoundFixtures.find(
+              (m) =>
+                (m.player1 === player1 && m.player2 === player2) ||
+                (m.player1 === player2 && m.player2 === player1),
             );
           }
         }
 
-        // Record the match
-        const matchRecord = {
+        // Post result for approval - only players with Slack IDs need to approve
+        const winner = score1 > score2 ? player1 : player2;
+
+        // Determine which players need to approve (only those with Slack IDs)
+        const player1Id = extractUserId(player1);
+        const player2Id = extractUserId(player2);
+        const playersNeedingApproval = [];
+        if (player1Id)
+          playersNeedingApproval.push({ name: player1, id: player1Id });
+        if (player2Id)
+          playersNeedingApproval.push({ name: player2, id: player2Id });
+
+        let approvalText = "";
+        if (playersNeedingApproval.length === 0) {
+          approvalText = "_No Slack users - result will be auto-confirmed._";
+        } else if (playersNeedingApproval.length === 1) {
+          approvalText = `_${playersNeedingApproval[0].name} must react with :white_check_mark: to confirm._`;
+        } else {
+          approvalText =
+            "_Both players must react with :white_check_mark: to confirm._";
+        }
+
+        const resultMessage = await client.chat.postMessage({
+          channel: channelId,
+          text: `⏳ *Result Pending Approval*\n\n${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}\n\n${approvalText}`,
+        });
+
+        // Store pending result
+        pendingResults[resultMessage.ts] = {
+          channelId,
           player1,
           player2,
           score1,
           score2,
-          round: fixtureMatch ? fixtureMatch.round : tournament.currentRound,
-          recordedBy: command.user_id,
-          recordedAt: new Date()
+          fixtureMatch,
+          approvals: new Set(),
+          playersNeedingApproval,
+          submittedBy: command.user_id,
+          messageTs: resultMessage.ts,
         };
-        
-        tournament.matches.push(matchRecord);
 
-        // Update fixture status
-        if (fixtureMatch) {
-          fixtureMatch.status = "completed";
-          fixtureMatch.score1 = score1;
-          fixtureMatch.score2 = score2;
-          fixtureMatch.winner = score1 > score2 ? player1 : player2;
-          
-          // For knockout, advance winner
-          if (tournament.format === 'knockout' && fixtureMatch.round < tournament.totalRounds) {
-            const nextRound = tournament.fixtures[fixtureMatch.round];
-            const nextMatchIndex = Math.floor((fixtureMatch.matchNumber - 1) / 2);
-            const nextMatch = nextRound[nextMatchIndex];
-            
-            if (nextMatch) {
-              if ((fixtureMatch.matchNumber - 1) % 2 === 0) {
-                nextMatch.player1 = fixtureMatch.winner;
-              } else {
-                nextMatch.player2 = fixtureMatch.winner;
-              }
-              
-              if (nextMatch.player1 && nextMatch.player2) {
-                nextMatch.status = "pending";
-              }
-            }
-          }
+        // Auto-finalize if no players need approval
+        if (playersNeedingApproval.length === 0) {
+          await finalizeResult(client, pendingResults[resultMessage.ts]);
         }
 
-        // Check if current round is complete
-        const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
-        if (currentRoundFixtures && currentRoundFixtures.every(m => m.status === "completed" || m.status === "bye")) {
-          if (tournament.currentRound < tournament.totalRounds) {
-            tournament.currentRound++;
-            
-            // Generate next round for Swiss
-            if (tournament.format === 'swiss') {
-              tournament.fixtures.push(generateSwissPairings(tournament, tournament.currentRound));
-            }
-            
-            const winner = score1 > score2 ? player1 : player2;
-            await respond(`✅ Result recorded: ${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}\n\n🎯 Round ${tournament.currentRound - 1} complete! Advancing to Round ${tournament.currentRound}`);
-            return;
-          } else {
-            tournament.status = "completed";
-            const winner = score1 > score2 ? player1 : player2;
-            await respond(`✅ Result recorded: ${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}\n\n🎊 Tournament complete! Use \`/tt standings\` to see final results.`);
-            return;
-          }
-        }
-
-        const winner = score1 > score2 ? player1 : player2;
-        await respond(`✅ Result recorded: ${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}`);
         break;
       }
 
       case "fixtures":
       case "matches": {
         if (!tournaments[channelId]) {
-          await respond("❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`");
+          await respond(
+            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+          );
           return;
         }
 
         const tournament = tournaments[channelId];
-        
+
         let output = `*🏓 ${tournament.name} - Fixtures*\n`;
-        output += `*Format:* ${tournament.format === 'swiss' ? 'Swiss' : 'Knockout'}\n`;
+        output += `*Format:* ${tournament.format === "swiss" ? "Swiss" : "Knockout"}\n`;
         output += `*Current Round:* ${tournament.currentRound} of ${tournament.totalRounds}\n\n`;
 
         // Show current round matches
-        const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
+        const currentRoundFixtures =
+          tournament.fixtures[tournament.currentRound - 1];
         if (currentRoundFixtures) {
           output += `*Round ${tournament.currentRound}:*\n`;
-          currentRoundFixtures.forEach(match => {
-            const status = match.status === "completed" 
-              ? `✅ ${match.score1}-${match.score2}` 
-              : match.status === "bye"
-              ? "🔹 BYE"
-              : match.status === "awaiting"
-              ? "⏳ TBD"
-              : "⚪ Pending";
-            
+          currentRoundFixtures.forEach((match) => {
+            const status =
+              match.status === "completed"
+                ? `✅ ${match.score1}-${match.score2}`
+                : match.status === "bye"
+                  ? "🔹 BYE"
+                  : match.status === "awaiting"
+                    ? "⏳ TBD"
+                    : "⚪ Pending";
+
             const player2Display = match.player2 || "BYE";
             output += `• R${match.round}M${match.matchNumber}: ${match.player1} vs ${player2Display} ${status}\n`;
           });
@@ -524,10 +556,11 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 
         // Show next round if it exists
         if (tournament.currentRound < tournament.totalRounds) {
-          const nextRoundFixtures = tournament.fixtures[tournament.currentRound];
+          const nextRoundFixtures =
+            tournament.fixtures[tournament.currentRound];
           if (nextRoundFixtures) {
             output += `\n*Round ${tournament.currentRound + 1}:*\n`;
-            nextRoundFixtures.slice(0, 5).forEach(match => {
+            nextRoundFixtures.slice(0, 5).forEach((match) => {
               const player1Display = match.player1 || "TBD";
               const player2Display = match.player2 || "TBD";
               output += `• R${match.round}M${match.matchNumber}: ${player1Display} vs ${player2Display}\n`;
@@ -547,29 +580,31 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       case "standings":
       case "status": {
         if (!tournaments[channelId]) {
-          await respond("❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`");
+          await respond(
+            "❌ No tournament exists in this channel. Create one with `/tt create swiss player1, player2, player3`",
+          );
           return;
         }
 
         const tournament = tournaments[channelId];
-        
+
         let output = `*🏓 ${tournament.name}*\n`;
-        output += `*Format:* ${tournament.format === 'swiss' ? 'Swiss' : 'Knockout'}\n`;
+        output += `*Format:* ${tournament.format === "swiss" ? "Swiss" : "Knockout"}\n`;
         output += `*Round:* ${tournament.currentRound} of ${tournament.totalRounds}\n`;
         output += `*Players:* ${tournament.players.length}\n`;
         output += `*Matches Played:* ${tournament.matches.length}\n\n`;
 
         if (tournament.matches.length > 0) {
           output += formatStandings(tournament);
-          
+
           output += `\n*Recent Matches:*\n`;
           const recentMatches = tournament.matches.slice(-5).reverse();
-          recentMatches.forEach(match => {
+          recentMatches.forEach((match) => {
             const result = `${match.player1} ${match.score1} - ${match.score2} ${match.player2}`;
             output += `• ${result}\n`;
           });
         } else {
-          output += `*Players:*\n${tournament.players.map(p => `• ${p}`).join("\n")}\n\n`;
+          output += `*Players:*\n${tournament.players.map((p) => `• ${p}`).join("\n")}\n\n`;
           output += `No matches have been played yet.\n`;
           output += `Use \`/tt fixtures\` to see upcoming matches.`;
         }
@@ -590,7 +625,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 
 *During Tournament:*
 \`/tt fixtures\` - View upcoming matches
-\`/tt result player1 player2 11-9\` - Log a match result
+\`/tt result player1 player2 11-9\` - Log a match result (requires approval)
 \`/tt result R1M1 11-9\` - Log result by match code
 \`/tt standings\` - View current standings
 \`/tt status\` - View tournament status
@@ -601,7 +636,10 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 \`/tt result Alice Bob 11-9\`
 \`/tt result R1M2 11-7\`
 
-*Note:* Players can be plain names (for people not in Slack) or @mentions for Slack users.`
+*Notes:*
+• Players can be plain names (for people not in Slack) or @mentions for Slack users
+• Only Slack users (@mentions) need to approve results with :white_check_mark:
+• Players without Slack accounts are auto-approved`,
         });
         break;
       }
@@ -609,6 +647,156 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
   } catch (error) {
     console.error(error);
     await respond("❌ An error occurred. Please try again.");
+  }
+});
+
+// Function to finalize result after approvals
+async function finalizeResult(client, pendingResult) {
+  const {
+    channelId,
+    player1,
+    player2,
+    score1,
+    score2,
+    fixtureMatch,
+    messageTs,
+  } = pendingResult;
+
+  const tournament = tournaments[channelId];
+  if (!tournament) return;
+
+  // Record the match
+  const matchRecord = {
+    player1,
+    player2,
+    score1,
+    score2,
+    round: fixtureMatch ? fixtureMatch.round : tournament.currentRound,
+    recordedAt: new Date(),
+  };
+
+  tournament.matches.push(matchRecord);
+
+  // Update fixture status
+  if (fixtureMatch) {
+    fixtureMatch.status = "completed";
+    fixtureMatch.score1 = score1;
+    fixtureMatch.score2 = score2;
+    fixtureMatch.winner = score1 > score2 ? player1 : player2;
+
+    // For knockout, advance winner
+    if (
+      tournament.format === "knockout" &&
+      fixtureMatch.round < tournament.totalRounds
+    ) {
+      const nextRound = tournament.fixtures[fixtureMatch.round];
+      const nextMatchIndex = Math.floor((fixtureMatch.matchNumber - 1) / 2);
+      const nextMatch = nextRound[nextMatchIndex];
+
+      if (nextMatch) {
+        if ((fixtureMatch.matchNumber - 1) % 2 === 0) {
+          nextMatch.player1 = fixtureMatch.winner;
+        } else {
+          nextMatch.player2 = fixtureMatch.winner;
+        }
+
+        if (nextMatch.player1 && nextMatch.player2) {
+          nextMatch.status = "pending";
+        }
+      }
+    }
+  }
+
+  // Check if current round is complete
+  const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
+  const roundComplete =
+    currentRoundFixtures &&
+    currentRoundFixtures.every(
+      (m) => m.status === "completed" || m.status === "bye",
+    );
+
+  let statusMessage = "";
+  if (roundComplete) {
+    if (tournament.currentRound < tournament.totalRounds) {
+      tournament.currentRound++;
+
+      // Generate next round for Swiss
+      if (tournament.format === "swiss") {
+        tournament.fixtures.push(
+          generateSwissPairings(tournament, tournament.currentRound),
+        );
+      }
+
+      statusMessage = `\n\n🎯 Round ${tournament.currentRound - 1} complete! Advancing to Round ${tournament.currentRound}`;
+    } else {
+      tournament.status = "completed";
+      statusMessage = `\n\n🎊 Tournament complete! Use \`/tt standings\` to see final results.`;
+    }
+  }
+
+  const winner = score1 > score2 ? player1 : player2;
+
+  // Update the original message
+  await client.chat.update({
+    channel: channelId,
+    ts: messageTs,
+    text: `✅ *Result Confirmed*\n\n${player1} ${score1} - ${score2} ${player2}\n🏆 Winner: ${winner}${statusMessage}`,
+  });
+
+  // Clean up pending result
+  delete pendingResults[messageTs];
+}
+
+// Handle reaction approvals
+app.event("reaction_added", async ({ event, client }) => {
+  const { reaction, item, user } = event;
+
+  // Only process checkmark reactions
+  if (reaction !== "white_check_mark") return;
+
+  // Check if this is for a pending result
+  const pendingResult = pendingResults[item.ts];
+  if (!pendingResult) return;
+
+  const { playersNeedingApproval, channelId } = pendingResult;
+
+  // If no players need approval, ignore reactions
+  if (playersNeedingApproval.length === 0) {
+    return;
+  }
+
+  // Check if reactor is one of the players needing approval
+  const isAuthorizedPlayer = playersNeedingApproval.some((p) => p.id === user);
+
+  if (!isAuthorizedPlayer) {
+    return;
+  }
+
+  // Record the approval
+  pendingResult.approvals.add(user);
+
+  // Check if all required approvals are received
+  const allApprovalsReceived = playersNeedingApproval.every((p) =>
+    pendingResult.approvals.has(p.id),
+  );
+
+  if (allApprovalsReceived) {
+    // All required approvals received - finalize
+    await finalizeResult(client, pendingResult);
+  } else {
+    // Update message to show progress
+    const approvalsReceived = pendingResult.approvals.size;
+    const approvalsNeeded = playersNeedingApproval.length;
+    const approvalText =
+      approvalsNeeded === 1
+        ? "_Approval received._"
+        : `_${approvalsReceived}/${approvalsNeeded} approvals received._`;
+
+    await client.chat.update({
+      channel: channelId,
+      ts: item.ts,
+      text: `⏳ *Result Pending Approval*\n\n${pendingResult.player1} ${pendingResult.score1} - ${pendingResult.score2} ${pendingResult.player2}\n🏆 Winner: ${pendingResult.score1 > pendingResult.score2 ? pendingResult.player1 : pendingResult.player2}\n\n${approvalText}`,
+    });
   }
 });
 

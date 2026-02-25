@@ -8,6 +8,7 @@ A Slack bot for running table tennis tournaments with Swiss and Knockout formats
 - 🥊 **Knockout Format** - Single elimination bracket tournament
 - 📊 **Live Standings** - Track wins, losses, and point differentials
 - 📅 **Fixture Management** - See all upcoming matches
+- ✅ **Result Approval** - Both players must confirm results with emoji reactions
 - 👥 **Flexible Player Names** - Support for both Slack users (@mentions) and non-Slack players (plain text names)
 
 ## Setup
@@ -43,9 +44,12 @@ pnpm start
 Your Slack app needs:
 
 - **Slash Command**: `/tt` pointing to your bot URL (e.g., `https://your-domain.com/slack/events`)
+- **Event Subscriptions**: Enable and subscribe to:
+  - `reaction_added`
 - **Bot Token Scopes**:
   - `commands`
   - `chat:write`
+  - `reactions:read`
 
 ## Commands
 
@@ -93,6 +97,24 @@ Shows all matches in the current round and upcoming rounds.
 ```
 
 Use the match code (e.g., R1M1 = Round 1, Match 1) shown in fixtures.
+
+**Approving Results:**
+
+Results require approval only from players with Slack accounts:
+
+1. The bot posts a pending result message
+2. Any Slack users involved in the match must react with ✅ emoji
+3. Players without Slack accounts (plain text names) don't need to approve
+4. Once all Slack users have reacted, the result is confirmed and recorded
+5. The message updates to show "Result Confirmed"
+
+Examples:
+
+- `Alice (@slack-user) vs Bob (plain name)` → Only Alice needs to approve
+- `@Alice vs @Bob` → Both need to approve
+- `Alice (plain) vs Bob (plain)` → Auto-confirmed, no approval needed
+
+This ensures accuracy while supporting players outside your Slack workspace.
 
 **View Standings:**
 
