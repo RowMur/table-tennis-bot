@@ -1,14 +1,104 @@
 require("dotenv").config();
 const { App } = require("@slack/bolt");
+const mongoose = require("mongoose");
 
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   signingSecret: process.env.SLACK_SIGNING_SECRET,
 });
 
-// In-memory storage for tournaments (use a database in production)
-const tournaments = {};
+// MongoDB Connection
+mongoose.connect(
+  process.env.MONGODB_URL || "mongodb://localhost:27017/table-tennis-bot",
+);
+
+// Define Tournament Schema
+const tournamentSchema = new mongoose.Schema({
+  channelId: {
+    type: String,
+    required: true,
+    unique: true,
+    sparse: true,
+    index: true,
+  },
+  name: String,
+  format: { type: String, default: "swiss" },
+  players: [String],
+  matches: [
+    {
+      player1: String,
+      player2: String,
+      score1: Number,
+      score2: Number,
+      winner: String,
+    },
+  ],
+  currentRound: Number,
+  totalRounds: Number,
+  fixtures: mongoose.Schema.Types.Mixed,
+  status: { type: String, enum: ["active", "completed"], default: "active" },
+  createdBy: String,
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
+// Ensure only one active tournament per channel
+tournamentSchema.pre("save", async function () {
+  if (this.status === "active" && this.isNew) {
+    const existing = await mongoose.model("Tournament").findOne({
+      channelId: this.channelId,
+      status: "active",
+    });
+    if (existing) {
+      throw new Error(
+        `An active tournament already exists in this channel. Delete it with \`/tt delete\` first.`,
+      );
+    }
+  }
+  this.updatedAt = Date.now();
+});
+
+const Tournament = mongoose.model("Tournament", tournamentSchema);
+
+// In-memory storage for temporary pending results
 const pendingResults = {}; // Store pending results awaiting approval
+
+// Database helper functions
+async function getTournament(channelId) {
+  return await Tournament.findOne({ channelId });
+}
+
+async function createTournament(channelId, data) {
+  try {
+    const tournament = new Tournament({
+      channelId,
+      ...data,
+    });
+    await tournament.save();
+    return tournament;
+  } catch (error) {
+    if (error.message.includes("already exists")) {
+      throw new Error(
+        "An active tournament already exists in this channel. Delete it with `/tt delete` first.",
+      );
+    }
+    throw error;
+  }
+}
+
+async function updateTournament(channelId, updates) {
+  return await Tournament.findOneAndUpdate({ channelId }, updates, {
+    new: true,
+  });
+}
+
+async function deleteTournament(channelId) {
+  return await Tournament.deleteOne({ channelId });
+}
+
+async function getAllActiveTournaments() {
+  return await Tournament.find({ status: "active" });
+}
 
 // Helper to extract user ID from mention string
 function extractUserId(mention) {
@@ -149,22 +239,25 @@ function getPlayerStats(tournament) {
     };
   });
 
-  tournament.matches.forEach((match) => {
-    stats[match.player1].played++;
-    stats[match.player2].played++;
-    stats[match.player1].pointsFor += match.score1;
-    stats[match.player1].pointsAgainst += match.score2;
-    stats[match.player2].pointsFor += match.score2;
-    stats[match.player2].pointsAgainst += match.score1;
+  // Guard against undefined matches array
+  if (tournament.matches && Array.isArray(tournament.matches)) {
+    tournament.matches.forEach((match) => {
+      stats[match.player1].played++;
+      stats[match.player2].played++;
+      stats[match.player1].pointsFor += match.score1;
+      stats[match.player1].pointsAgainst += match.score2;
+      stats[match.player2].pointsFor += match.score2;
+      stats[match.player2].pointsAgainst += match.score1;
 
-    if (match.score1 > match.score2) {
-      stats[match.player1].won++;
-      stats[match.player2].lost++;
-    } else {
-      stats[match.player2].won++;
-      stats[match.player1].lost++;
-    }
-  });
+      if (match.score1 > match.score2) {
+        stats[match.player1].won++;
+        stats[match.player2].lost++;
+      } else {
+        stats[match.player2].won++;
+        stats[match.player1].lost++;
+      }
+    });
+  }
 
   Object.keys(stats).forEach((player) => {
     stats[player].pointsDiff =
@@ -245,72 +338,76 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         // Calculate number of rounds for Swiss format
         const numRounds = Math.max(3, Math.ceil(Math.log2(players.length)));
 
-        tournaments[channelId] = {
-          name: tournamentName,
-          format: "swiss",
-          players: players,
-          matches: [],
-          currentRound: 1,
-          totalRounds: numRounds,
-          fixtures: [],
-          status: "active",
-          createdBy: command.user_id,
-          createdAt: new Date(),
-        };
-
         // Generate first round
-        tournaments[channelId].fixtures = [
-          generateSwissPairings(tournaments[channelId], 1),
-        ];
+        const firstRoundFixtures = generateSwissPairings(
+          { players, fixtures: [] },
+          1,
+        );
 
-        // Build first round fixtures text
-        const firstRoundFixtures = tournaments[channelId].fixtures[0];
-        const fixturesText = firstRoundFixtures
-          .map((m) => {
-            const matchCode = `R${m.round}M${m.matchNumber}`;
-            if (m.status === "bye") {
-              return `• ${matchCode}: ${formatPlayerMention(m.player1)} (bye - advances automatically)`;
-            }
-            return `• ${matchCode}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2)}`;
-          })
-          .join("\n");
+        try {
+          const tournament = await createTournament(channelId, {
+            name: tournamentName,
+            format: "swiss",
+            players: players,
+            matches: [],
+            currentRound: 1,
+            totalRounds: numRounds,
+            fixtures: [firstRoundFixtures],
+            status: "active",
+            createdBy: command.user_id,
+          });
 
-        // Get list of players in first round for tagging
-        const playersInFirstRound = new Set();
-        firstRoundFixtures.forEach((m) => {
-          const p1Id = extractUserId(m.player1);
-          const p2Id = extractUserId(m.player2);
-          if (p1Id) playersInFirstRound.add(`<@${p1Id}>`);
-          if (p2Id) playersInFirstRound.add(`<@${p2Id}>`);
-        });
-        const mentionsText =
-          playersInFirstRound.size > 0
-            ? `${Array.from(playersInFirstRound).join(" ")} `
-            : "";
+          // Build first round fixtures text
+          const fixturesText = firstRoundFixtures
+            .map((m) => {
+              const matchCode = `R${m.round}M${m.matchNumber}`;
+              if (m.status === "bye") {
+                return `• ${matchCode}: ${formatPlayerMention(m.player1)} (bye - advances automatically)`;
+              }
+              return `• ${matchCode}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2)}`;
+            })
+            .join("\n");
 
-        // Post tournament creation announcement
-        const creationMessage = `${mentionsText}🏓 *${tournamentName}* Tournament Created!\n\n*Format:* Swiss\n*Players (${players.length}):*\n${players.map((p) => `• ${formatPlayerMention(p)}`).join("\n")}\n\n*Tournament Info:*\n• Total Rounds: ${numRounds}\n• Status: Starting Round 1\n\n*Round 1 Matches:*\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
+          // Get list of players in first round for tagging
+          const playersInFirstRound = new Set();
+          firstRoundFixtures.forEach((m) => {
+            const p1Id = extractUserId(m.player1);
+            const p2Id = extractUserId(m.player2);
+            if (p1Id) playersInFirstRound.add(`<@${p1Id}>`);
+            if (p2Id) playersInFirstRound.add(`<@${p2Id}>`);
+          });
+          const mentionsText =
+            playersInFirstRound.size > 0
+              ? `${Array.from(playersInFirstRound).join(" ")} `
+              : "";
 
-        await client.chat.postMessage({
-          channel: channelId,
-          text: creationMessage,
-        });
+          // Post tournament creation announcement
+          const creationMessage = `${mentionsText}🏓 *${tournamentName}* Tournament Created!\n\n*Format:* Swiss\n*Players (${players.length}):*\n${players.map((p) => `• ${formatPlayerMention(p)}`).join("\n")}\n\n*Tournament Info:*\n• Total Rounds: ${numRounds}\n• Status: Starting Round 1\n\n*Round 1 Matches:*\n${fixturesText}\n\nLog results with \`/tt result R1M1 11-9\` or \`/tt result player1 player2 11-9\``;
 
-        await respond({
-          text: `✅ Tournament created! View all matches with \`/tt fixtures\``,
-        });
+          await client.chat.postMessage({
+            channel: channelId,
+            text: creationMessage,
+          });
+
+          await respond({
+            text: `✅ Tournament created! View all matches with \`/tt fixtures\``,
+          });
+        } catch (error) {
+          console.error("Error creating tournament:", error);
+          await respond(`❌ ${error.message}`);
+        }
         break;
       }
 
       case "result": {
-        if (!tournaments[channelId]) {
+        const tournament = await getTournament(channelId);
+        if (!tournament) {
           await respond(
             "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
 
-        const tournament = tournaments[channelId];
         if (tournament.status !== "active") {
           await respond("❌ The tournament is not active.");
           return;
@@ -512,7 +609,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           text: `${mentionTagsText}⏳ *Result Pending Approval*\n\n${formatPlayerMention(player1)} ${score1} - ${score2} ${formatPlayerMention(player2)}\n🏆 Winner: ${formatPlayerMention(winner)}\n\n${approvalText}`,
         });
 
-        // Store pending result
+        // Store pending result with tournament data
         pendingResults[resultMessage.ts] = {
           channelId,
           player1,
@@ -520,6 +617,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           score1,
           score2,
           fixtureMatch,
+          tournament,
           approvals: new Set(),
           playersNeedingApproval,
           submittedBy: command.user_id,
@@ -536,14 +634,13 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 
       case "fixtures":
       case "matches": {
-        if (!tournaments[channelId]) {
+        const tournament = await getTournament(channelId);
+        if (!tournament) {
           await respond(
             "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
-
-        const tournament = tournaments[channelId];
 
         let output = `*🏓 ${tournament.name} - Fixtures*\n`;
         output += `*Format:* Swiss\n`;
@@ -594,14 +691,13 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
 
       case "standings":
       case "status": {
-        if (!tournaments[channelId]) {
+        const tournament = await getTournament(channelId);
+        if (!tournament) {
           await respond(
             "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
         }
-
-        const tournament = tournaments[channelId];
 
         let output = `*🏓 ${tournament.name}*\n`;
         output += `*Format:* Swiss\n`;
@@ -629,12 +725,11 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
       }
 
       case "delete": {
-        if (!tournaments[channelId]) {
+        const tournament = await getTournament(channelId);
+        if (!tournament) {
           await respond("❌ No tournament exists in this channel.");
           return;
         }
-
-        const tournament = tournaments[channelId];
 
         // Check if user is the tournament creator
         if (tournament.createdBy !== command.user_id) {
@@ -643,7 +738,7 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         }
 
         const tournamentName = tournament.name;
-        delete tournaments[channelId];
+        await deleteTournament(channelId);
 
         await client.chat.postMessage({
           channel: channelId,
@@ -704,9 +799,9 @@ async function finalizeResult(client, pendingResult) {
     score2,
     fixtureMatch,
     messageTs,
+    tournament,
   } = pendingResult;
 
-  const tournament = tournaments[channelId];
   if (!tournament) return;
 
   // Record the match
@@ -829,6 +924,15 @@ async function finalizeResult(client, pendingResult) {
     });
   }
 
+  // Save tournament to database
+  await updateTournament(channelId, {
+    matches: tournament.matches,
+    fixtures: tournament.fixtures,
+    currentRound: tournament.currentRound,
+    status: tournament.status,
+    updatedAt: new Date(),
+  });
+
   // Clean up pending result
   delete pendingResults[messageTs];
 }
@@ -900,9 +1004,10 @@ app.event("reaction_added", async ({ event, client }) => {
 
 // Send fixture reminders at regular intervals
 async function sendFixtureReminders() {
-  for (const [channelId, tournament] of Object.entries(tournaments)) {
-    // Skip inactive tournaments
-    if (tournament.status !== "active") continue;
+  const allTournaments = await getAllActiveTournaments();
+
+  for (const tournament of allTournaments) {
+    const channelId = tournament.channelId;
 
     // Get pending matches in current round
     const currentRoundFixtures =
@@ -955,7 +1060,22 @@ const REMINDER_INTERVAL =
 setInterval(sendFixtureReminders, REMINDER_INTERVAL);
 
 const start = async () => {
-  await app.start(process.env.PORT || 3000);
-  console.log("⚡️ Table Tennis Bot is running!");
+  try {
+    // Ensure MongoDB connection is ready
+    if (mongoose.connection.readyState !== 1) {
+      await new Promise((resolve) => {
+        mongoose.connection.on("connected", resolve);
+      });
+    }
+
+    await app.start(process.env.PORT || 3000);
+    console.log("⚡️ Table Tennis Bot is running!");
+    console.log(
+      `📊 Connected to MongoDB: ${process.env.MONGODB_URL || "mongodb://localhost:27017/table-tennis-bot"}`,
+    );
+  } catch (error) {
+    console.error("❌ Failed to start bot:", error);
+    process.exit(1);
+  }
 };
 start();
