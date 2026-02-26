@@ -117,6 +117,12 @@ function formatPlayerMention(playerName) {
   return playerName;
 }
 
+// Configuration
+const MATCH_TIMEOUT = process.env.MATCH_TIMEOUT
+  ? parseInt(process.env.MATCH_TIMEOUT)
+  : 14 * 24 * 60 * 60 * 1000; // Default: 14 days
+// 30 * 1000; // Default: 30 days
+
 // Helper function to shuffle array (for random seeding)
 function shuffleArray(array) {
   const arr = [...array];
@@ -127,9 +133,142 @@ function shuffleArray(array) {
   return arr;
 }
 
+// Check for stale matches and auto-fail them with nil-nil
+function checkAndAutoFailStaleMatches(tournament) {
+  const now = new Date();
+  const staleMatches = [];
+
+  if (!tournament.fixtures || !Array.isArray(tournament.fixtures)) {
+    return staleMatches;
+  }
+
+  tournament.fixtures.forEach((roundOrMatch) => {
+    const matches = Array.isArray(roundOrMatch) ? roundOrMatch : [roundOrMatch];
+
+    matches.forEach((match) => {
+      // Only check pending matches with valid createdAt
+      if (
+        match.status === "pending" &&
+        match.createdAt &&
+        now - new Date(match.createdAt) > MATCH_TIMEOUT
+      ) {
+        match.status = "completed";
+        match.score1 = 0;
+        match.score2 = 0;
+        match.winner = null; // Nil-nil, no winner
+        staleMatches.push(match);
+      }
+    });
+  });
+
+  return staleMatches;
+}
+
+async function postStaleMatchMessage(
+  client,
+  channelId,
+  tournament,
+  staleMatches,
+) {
+  if (staleMatches.length === 0) return;
+
+  const playerMentionIds = new Set();
+  staleMatches.forEach((match) => {
+    const p1Id = extractUserId(match.player1);
+    const p2Id = extractUserId(match.player2);
+    if (p1Id) playerMentionIds.add(p1Id);
+    if (p2Id) playerMentionIds.add(p2Id);
+  });
+  const mentionTags = Array.from(playerMentionIds)
+    .map((id) => `<@${id}>`)
+    .join(" ");
+
+  const matchesText = staleMatches
+    .map(
+      (match) =>
+        `• R${match.round}M${match.matchNumber}: ${formatPlayerMention(match.player1)} vs ${formatPlayerMention(match.player2 || "TBD")} — recorded as 0-0`,
+    )
+    .join("\n");
+
+  const prefix = mentionTags ? `${mentionTags}\n` : "";
+
+  await client.chat.postMessage({
+    channel: channelId,
+    text: `${prefix}⏰ *Match Timeout*\n\nThe following matches expired and were recorded as nil-nil (0-0):\n${matchesText}`,
+  });
+}
+
+async function handleRoundCompletion(client, tournament, channelId) {
+  const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
+  const roundComplete =
+    currentRoundFixtures &&
+    currentRoundFixtures.every(
+      (m) => m.status === "completed" || m.status === "bye",
+    );
+
+  if (!roundComplete) return false;
+
+  if (tournament.currentRound < tournament.totalRounds) {
+    tournament.currentRound++;
+
+    // Generate next round
+    tournament.fixtures.push(
+      generateSwissPairings(tournament, tournament.currentRound),
+    );
+
+    // Post round completion message to channel for visibility
+    const nextRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
+    const matchesText = nextRoundFixtures
+      .filter((m) => m.status !== "bye")
+      .map(
+        (m) =>
+          `• R${m.round}M${m.matchNumber}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2 || "TBD")}`,
+      )
+      .join("\n");
+
+    // Get list of players playing in next round for tagging
+    const playersInNextRound = new Set();
+    nextRoundFixtures.forEach((m) => {
+      const p1Id = extractUserId(m.player1);
+      const p2Id = extractUserId(m.player2);
+      if (p1Id) playersInNextRound.add(`<@${p1Id}>`);
+      if (p2Id) playersInNextRound.add(`<@${p2Id}>`);
+    });
+    const mentionsText =
+      playersInNextRound.size > 0
+        ? `${Array.from(playersInNextRound).join(" ")} `
+        : "";
+
+    await client.chat.postMessage({
+      channel: channelId,
+      text: `${mentionsText}🎯 *Round ${tournament.currentRound - 1} Complete!*\n\n📊 *Current Standings:*\n${formatStandings(tournament)}\n\n*Next Matches - Round ${tournament.currentRound}:*\n${matchesText}\n\nLog results with \`/tt result R${tournament.currentRound}M1 11-9\``,
+    });
+  } else {
+    tournament.status = "completed";
+
+    // Post tournament completion message
+    const champion = getPlayerStats(tournament)
+      ? Object.entries(getPlayerStats(tournament)).sort(
+          (a, b) => b[1].won - a[1].won,
+        )[0][0]
+      : "TBD";
+    const championId = extractUserId(champion);
+    const championMention =
+      championId && champion !== "TBD" ? `<@${championId}>` : "";
+
+    await client.chat.postMessage({
+      channel: channelId,
+      text: `${championMention ? championMention + " " : ""}🎊 *${tournament.name} Tournament Complete!*\n\n📊 *Final Standings:*\n${formatStandings(tournament)}\n\n🏆 Champion: ${formatPlayerMention(champion)}`,
+    });
+  }
+
+  return true;
+}
+
 // Generate Swiss pairings
 function generateSwissPairings(tournament, roundNumber) {
   const stats = getPlayerStats(tournament);
+  const now = new Date();
 
   if (roundNumber === 1) {
     // Random pairings for round 1
@@ -144,6 +283,7 @@ function generateSwissPairings(tournament, roundNumber) {
           round: roundNumber,
           matchNumber: Math.floor(i / 2) + 1,
           status: "pending",
+          createdAt: now,
         });
       } else {
         // Odd player gets a bye
@@ -154,6 +294,7 @@ function generateSwissPairings(tournament, roundNumber) {
           matchNumber: Math.floor(i / 2) + 1,
           status: "bye",
           winner: shuffled[i],
+          createdAt: now,
         });
       }
     }
@@ -218,6 +359,7 @@ function generateSwissPairings(tournament, roundNumber) {
       matchNumber: pairings.length + 1,
       status: opponent ? "pending" : "bye",
       winner: opponent ? null : sortedPlayers[i],
+      createdAt: now,
     });
   }
 
@@ -411,6 +553,23 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
         if (tournament.status !== "active") {
           await respond("❌ The tournament is not active.");
           return;
+        }
+
+        // Auto-fail stale matches that have exceeded the timeout
+        const staleMatches = checkAndAutoFailStaleMatches(tournament);
+        if (staleMatches.length > 0) {
+          await postStaleMatchMessage(
+            client,
+            channelId,
+            tournament,
+            staleMatches,
+          );
+          await handleRoundCompletion(client, tournament, channelId);
+          await updateTournament(channelId, {
+            fixtures: tournament.fixtures,
+            currentRound: tournament.currentRound,
+            status: tournament.status,
+          });
         }
 
         // Parse: /tt result player1 player2 11-9
@@ -642,6 +801,23 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
           return;
         }
 
+        // Auto-fail stale matches that have exceeded the timeout
+        const staleMatches = checkAndAutoFailStaleMatches(tournament);
+        if (staleMatches.length > 0) {
+          await postStaleMatchMessage(
+            client,
+            channelId,
+            tournament,
+            staleMatches,
+          );
+          await handleRoundCompletion(client, tournament, channelId);
+          await updateTournament(channelId, {
+            fixtures: tournament.fixtures,
+            currentRound: tournament.currentRound,
+            status: tournament.status,
+          });
+        }
+
         let output = `*🏓 ${tournament.name} - Fixtures*\n`;
         output += `*Format:* Swiss\n`;
         output += `*Current Round:* ${tournament.currentRound} of ${tournament.totalRounds}\n\n`;
@@ -697,6 +873,23 @@ app.command("/tt", async ({ command, ack, respond, client }) => {
             "❌ No tournament exists in this channel. Create one with `/tt create player1, player2, player3`",
           );
           return;
+        }
+
+        // Auto-fail stale matches that have exceeded the timeout
+        const staleMatches = checkAndAutoFailStaleMatches(tournament);
+        if (staleMatches.length > 0) {
+          await postStaleMatchMessage(
+            client,
+            channelId,
+            tournament,
+            staleMatches,
+          );
+          await handleRoundCompletion(client, tournament, channelId);
+          await updateTournament(channelId, {
+            fixtures: tournament.fixtures,
+            currentRound: tournament.currentRound,
+            status: tournament.status,
+          });
         }
 
         let output = `*🏓 ${tournament.name}*\n`;
@@ -824,74 +1017,11 @@ async function finalizeResult(client, pendingResult) {
     fixtureMatch.winner = score1 > score2 ? player1 : player2;
   }
 
-  // Check if current round is complete
-  const currentRoundFixtures = tournament.fixtures[tournament.currentRound - 1];
-  const roundComplete =
-    currentRoundFixtures &&
-    currentRoundFixtures.every(
-      (m) => m.status === "completed" || m.status === "bye",
-    );
-
-  let statusMessage = "";
-  if (roundComplete) {
-    if (tournament.currentRound < tournament.totalRounds) {
-      tournament.currentRound++;
-
-      // Generate next round
-      tournament.fixtures.push(
-        generateSwissPairings(tournament, tournament.currentRound),
-      );
-
-      statusMessage = `\n\n🎯 Round ${tournament.currentRound - 1} complete! Advancing to Round ${tournament.currentRound}`;
-
-      // Post round completion message to channel for visibility
-      const nextRoundFixtures =
-        tournament.fixtures[tournament.currentRound - 1];
-      const matchesText = nextRoundFixtures
-        .filter((m) => m.status !== "bye")
-        .map(
-          (m) =>
-            `• R${m.round}M${m.matchNumber}: ${formatPlayerMention(m.player1)} vs ${formatPlayerMention(m.player2 || "TBD")}`,
-        )
-        .join("\n");
-
-      // Get list of players playing in next round for tagging
-      const playersInNextRound = new Set();
-      nextRoundFixtures.forEach((m) => {
-        const p1Id = extractUserId(m.player1);
-        const p2Id = extractUserId(m.player2);
-        if (p1Id) playersInNextRound.add(`<@${p1Id}>`);
-        if (p2Id) playersInNextRound.add(`<@${p2Id}>`);
-      });
-      const mentionsText =
-        playersInNextRound.size > 0
-          ? `${Array.from(playersInNextRound).join(" ")} `
-          : "";
-
-      await client.chat.postMessage({
-        channel: channelId,
-        text: `${mentionsText}🎯 *Round ${tournament.currentRound - 1} Complete!*\n\n📊 *Current Standings:*\n${formatStandings(tournament)}\n\n*Next Matches - Round ${tournament.currentRound}:*\n${matchesText}\n\nLog results with \`/tt result R${tournament.currentRound}M1 11-9\``,
-      });
-    } else {
-      tournament.status = "completed";
-      statusMessage = `\n\n🎊 Tournament complete! Use \`/tt standings\` to see final results.`;
-
-      // Post tournament completion message
-      const champion = getPlayerStats(tournament)
-        ? Object.entries(getPlayerStats(tournament)).sort(
-            (a, b) => b[1].won - a[1].won,
-          )[0][0]
-        : "TBD";
-      const championId = extractUserId(champion);
-      const championMention =
-        championId && champion !== "TBD" ? `<@${championId}>` : "";
-
-      await client.chat.postMessage({
-        channel: channelId,
-        text: `${championMention ? championMention + " " : ""}🎊 *${tournament.name} Tournament Complete!*\n\n📊 *Final Standings:*\n${formatStandings(tournament)}\n\n🏆 Champion: ${formatPlayerMention(champion)}`,
-      });
-    }
-  }
+  const roundComplete = await handleRoundCompletion(
+    client,
+    tournament,
+    channelId,
+  );
 
   const winner = score1 > score2 ? player1 : player2;
 
@@ -1002,6 +1132,47 @@ app.event("reaction_added", async ({ event, client }) => {
   }
 });
 
+// Check all tournaments for stale matches and auto-fail them
+async function checkAllTournamentsForStaleMatches() {
+  const allTournaments = await getAllActiveTournaments();
+
+  for (const tournament of allTournaments) {
+    const staleMatches = checkAndAutoFailStaleMatches(tournament);
+
+    if (staleMatches.length > 0) {
+      console.log(
+        `⚠️ Found and auto-failed stale matches in tournament "${tournament.name}" (${tournament.channelId})`,
+      );
+      try {
+        await postStaleMatchMessage(
+          app.client,
+          tournament.channelId,
+          tournament,
+          staleMatches,
+        );
+        await handleRoundCompletion(
+          app.client,
+          tournament,
+          tournament.channelId,
+        );
+        await updateTournament(tournament.channelId, {
+          fixtures: tournament.fixtures,
+          currentRound: tournament.currentRound,
+          status: tournament.status,
+        });
+        console.log(
+          `✅ Auto-failed stale matches in tournament "${tournament.name}" (${tournament.channelId})`,
+        );
+      } catch (error) {
+        console.error(
+          `Failed to update tournament ${tournament.channelId}:`,
+          error,
+        );
+      }
+    }
+  }
+}
+
 // Send fixture reminders at regular intervals
 async function sendFixtureReminders() {
   const allTournaments = await getAllActiveTournaments();
@@ -1054,10 +1225,16 @@ async function sendFixtureReminders() {
   }
 }
 
+// Start stale match check interval (every 1 day)
+const STALE_CHECK_INTERVAL =
+  process.env.STALE_CHECK_INTERVAL || 24 * 60 * 60 * 1000; // 24 hours
+//   process.env.STALE_CHECK_INTERVAL || 5 * 1000; // 24 hours
+
 // Start fixture reminder interval (every 1 week)
 const REMINDER_INTERVAL =
   process.env.REMINDER_INTERVAL || 7 * 24 * 60 * 60 * 1000; // 7 days * 24 hours * 60 minutes * 60 seconds * 1000 ms
 setInterval(sendFixtureReminders, REMINDER_INTERVAL);
+setInterval(checkAllTournamentsForStaleMatches, STALE_CHECK_INTERVAL);
 
 const start = async () => {
   try {
@@ -1073,6 +1250,9 @@ const start = async () => {
     console.log(
       `📊 Connected to MongoDB: ${process.env.MONGODB_URL || "mongodb://localhost:27017/table-tennis-bot"}`,
     );
+
+    // Check for stale matches immediately on startup
+    await checkAllTournamentsForStaleMatches();
   } catch (error) {
     console.error("❌ Failed to start bot:", error);
     process.exit(1);
